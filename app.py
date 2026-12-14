@@ -1,4 +1,3 @@
-import sqlite3
 import json
 import os
 import io
@@ -27,7 +26,6 @@ except ImportError:
 # ============================================================
 
 BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "data" / "auria_research.db"
 HEADER_IMAGE_PATH = BASE_DIR / "assets" / "alliance_header.png"
 LOGO_PATH = BASE_DIR / "assets" / "alliance_logo.png"
 
@@ -52,23 +50,64 @@ st.set_page_config(
 # DATABASE HELPERS
 # ============================================================
 
-def get_connection():
-    if not DB_PATH.exists():
-        st.error(f"Database not found: {DB_PATH}")
+# ============================================================
+# NEON POSTGRESQL CONNECTION
+# DATABASE_URL must be configured in Streamlit Cloud Secrets.
+# ============================================================
+
+from sqlalchemy import create_engine, text
+
+DATABASE_URL = ""
+try:
+    DATABASE_URL = st.secrets.get("DATABASE_URL", "")
+except Exception:
+    DATABASE_URL = os.environ.get("DATABASE_URL", "")
+
+if not DATABASE_URL:
+    DATABASE_URL = os.environ.get("DATABASE_URL", "")
+
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+if DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = DATABASE_URL.replace(
+        "postgresql://", "postgresql+psycopg://", 1
+    )
+
+
+@st.cache_resource
+def get_engine():
+    if not DATABASE_URL:
+        st.error(
+            "DATABASE_URL is missing. Add the Neon connection string under "
+            "Streamlit Cloud → Manage app → Settings → Secrets."
+        )
         st.stop()
-    # Read-only connection: dashboard cannot modify the database.
-    return sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True)
+    return create_engine(
+        DATABASE_URL,
+        pool_pre_ping=True,
+        connect_args={"sslmode": "require"},
+    )
+
+
+def get_connection():
+    """Open a connection to the existing Neon PostgreSQL database."""
+    return get_engine().connect()
 
 
 @st.cache_data(ttl=60)
 def get_tables():
     try:
         with get_connection() as conn:
-            rows = conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
-            ).fetchall()
-        return [r[0] for r in rows]
-    except Exception:
+            rows = conn.execute(text("""
+                SELECT table_name
+                FROM information_schema.tables
+                WHERE table_schema = 'public'
+                  AND table_type = 'BASE TABLE'
+                ORDER BY table_name
+            """)).fetchall()
+        return [row[0] for row in rows]
+    except Exception as exc:
+        st.error(f"Could not read tables from Neon: {exc}")
         return []
 
 
@@ -78,8 +117,14 @@ def get_columns(table_name):
         return []
     try:
         with get_connection() as conn:
-            rows = conn.execute(f'PRAGMA table_info("{table_name}")').fetchall()
-        return [r[1] for r in rows]
+            rows = conn.execute(text("""
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = :table_name
+                ORDER BY ordinal_position
+            """), {"table_name": table_name}).fetchall()
+        return [row[0] for row in rows]
     except Exception:
         return []
 
@@ -88,13 +133,15 @@ def get_columns(table_name):
 def read_table(table_name, limit=None):
     if table_name not in get_tables():
         return pd.DataFrame()
+    # The table name is selected from the public-schema table list above.
+    sql = f'SELECT * FROM "{table_name}"'
+    if limit is not None:
+        sql += f" LIMIT {int(limit)}"
     try:
-        sql = f'SELECT * FROM "{table_name}"'
-        if limit is not None:
-            sql += f" LIMIT {int(limit)}"
         with get_connection() as conn:
-            return pd.read_sql_query(sql, conn)
-    except Exception:
+            return pd.read_sql_query(text(sql), conn)
+    except Exception as exc:
+        st.warning(f"Could not read table {table_name}: {exc}")
         return pd.DataFrame()
 
 
@@ -104,7 +151,10 @@ def safe_count(table_name):
         return 0
     try:
         with get_connection() as conn:
-            return int(conn.execute(f'SELECT COUNT(*) FROM "{table_name}"').fetchone()[0])
+            result = conn.execute(
+                text(f'SELECT COUNT(*) FROM "{table_name}"')
+            ).scalar_one()
+        return int(result or 0)
     except Exception:
         return 0
 
