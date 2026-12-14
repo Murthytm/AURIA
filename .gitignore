@@ -1,0 +1,31 @@
+# Python environments and cache
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Local databases and database journals
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+
+# Logs, temporary files and backups
+*.log
+*.lock
+*.tmp
+*.bak
+backups/
+logs/
+
+# Downloaded full text / generated data
+fulltext/
+pdfs/
+downloads/
