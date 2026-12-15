@@ -95,7 +95,7 @@ def get_connection():
 
 def show_database_diagnostics():
     """Read-only Neon connection and key-table diagnostics; never changes data."""
-    with st.expander("Database connection and data status", expanded=True):
+    with st.expander("Database connection and data status", expanded=False):
         try:
             with get_connection() as conn:
                 db_info = conn.execute(text(
@@ -285,29 +285,33 @@ def all_tables_zip():
     return buffer.getvalue()
 
 
-def bar_panel(title, data, label, value, horizontal=False):
-    """Bar chart in a bordered panel. data has one row per label."""
-    with st.container(border=True):
+def bar_panel(title, data, label, value, horizontal=False, color=None):
+    """Bar chart in a bordered panel. data has one row per label (and per color group)."""
+    with st.container(border=True, key=f"panel_{title}"):
         section(title)
         if data.empty:
-            st.info("No data available for this chart.")
+            st.info("No data for this selection.")
         elif PLOTLY_AVAILABLE:
             fig = px.bar(
                 data, x=value if horizontal else label, y=label if horizontal else value,
-                orientation="h" if horizontal else "v", text=value,
-                color_discrete_sequence=[MAROON]
+                orientation="h" if horizontal else "v", color=color,
+                text=None if color else value,
+                color_discrete_sequence=[MAROON, GOLD, "#5B6B8C"]
             )
             fig.update_layout(
-                height=340, plot_bgcolor="white", paper_bgcolor="white",
-                font=dict(color=INK, size=12), margin=dict(l=10, r=10, t=24, b=10)
+                height=340, plot_bgcolor="white", paper_bgcolor="white", bargap=0.3,
+                font=dict(color=INK, size=12), margin=dict(l=10, r=10, t=24, b=10),
+                legend=dict(title=None, orientation="h", y=1.12)
             )
+            fig.update_xaxes(title=None, gridcolor=BORDER, showgrid=horizontal, automargin=True)
+            fig.update_yaxes(title=None, gridcolor=BORDER, showgrid=not horizontal, automargin=True)
             if horizontal:
-                fig.update_yaxes(title=None, type="category", autorange="reversed", automargin=True)
+                fig.update_yaxes(type="category", autorange="reversed", automargin=True)
             else:
-                fig.update_xaxes(type="category")
-            st.plotly_chart(fig, width="stretch", key=f"chart_{title}")
+                fig.update_xaxes(type="category", categoryorder="category ascending")
+            st.plotly_chart(fig, width="stretch", theme=None, key=f"chart_{title}")
         else:
-            st.bar_chart(data.set_index(label)[value])
+            st.bar_chart(data, x=label, y=value, color=color)
 
 
 def year_counts(df):
@@ -711,6 +715,176 @@ scopus_profiles = prepare_scopus_profiles(candidates)
 
 
 # ============================================================
+# SIDEBAR FILTER HELPERS
+# Filters only change what is displayed. An empty selection means "All".
+# ============================================================
+
+YEAR_COLS = ["publication_year", "year", "publish_year", "cover_date"]
+TITLE_COLS = ["title", "document_title", "work_title"]
+TYPE_COLS = ["document_type", "publication_type", "work_type"]
+DOI_COLS = ["doi", "prism_doi", "document_doi", "doi_value", "external_doi", "di"]
+JOURNAL_COLS = ["publication_name", "journal_name", "journal", "source_title"]
+CITATION_COLS = ["citation_count", "citedby_count", "cited_by_count", "times_cited"]
+SOURCE_COLS = ["source_name", "database", "source"]
+
+
+def fkey(name):
+    # Changing the version number gives every filter widget a fresh (empty) state.
+    return f"flt_{st.session_state.get('filter_version', 0)}_{name}"
+
+
+def reset_filters():
+    st.session_state["filter_version"] = st.session_state.get("filter_version", 0) + 1
+
+
+def years_of(df):
+    col = find_column(df, YEAR_COLS)
+    if not col:
+        return None
+    return pd.to_numeric(df[col].astype(str).str[:4], errors="coerce")
+
+
+def options_of(frames, candidates):
+    values = set()
+    for df in frames:
+        col = find_column(df, candidates)
+        if col:
+            values.update(str(v).strip() for v in df[col].dropna() if str(v).strip())
+    return sorted(values, key=str.lower)
+
+
+def year_filter(frames):
+    """Year slider. Returns None when the full range is selected."""
+    found = [y.dropna() for y in (years_of(df) for df in frames) if y is not None]
+    found = [y for y in found if not y.empty]
+    if not found:
+        return None
+    low = int(min(y.min() for y in found))
+    high = int(max(y.max() for y in found))
+    if low == high:
+        st.caption(f"Publication year: {low}")
+        return None
+    chosen = st.slider("Publication year", low, high, (low, high), key=fkey("years"))
+    return None if chosen == (low, high) else chosen
+
+
+def apply_filters(df, f, name, skipped):
+    """Apply the publication filters to a table. Filters it cannot support are recorded."""
+    if df.empty:
+        return df
+    mask = pd.Series(True, index=df.index)
+    if f.get("years"):
+        years = years_of(df)
+        if years is None:
+            skipped.append(f"year ({name})")
+        else:
+            mask &= years.between(*f["years"])
+    for key, label, candidates in [("types", "document type", TYPE_COLS),
+                                   ("journals", "journal", JOURNAL_COLS)]:
+        if f.get(key):
+            col = find_column(df, candidates)
+            if col:
+                mask &= df[col].astype(str).str.strip().isin(f[key])
+            else:
+                skipped.append(f"{label} ({name})")
+    if f.get("title"):
+        col = find_column(df, TITLE_COLS)
+        if col:
+            mask &= df[col].fillna("").astype(str).str.contains(f["title"], case=False, regex=False)
+        else:
+            skipped.append(f"title keyword ({name})")
+    if f.get("doi_only"):
+        col = find_column(df, DOI_COLS)
+        if col:
+            mask &= df[col].apply(lambda x: bool(normalized_identifier(x))).astype(bool)
+        else:
+            skipped.append(f"DOI ({name})")
+    if f.get("min_citations"):
+        col = find_column(df, CITATION_COLS)
+        if col:
+            mask &= pd.to_numeric(df[col], errors="coerce").fillna(0) >= f["min_citations"]
+        else:
+            skipped.append(f"citations ({name})")
+    return df[mask]
+
+
+def render_filters(page):
+    """Draw the filters for the current page in the sidebar and return the selections."""
+    f = {}
+    if page == "Dashboard Overview":
+        frames = [publications, scopus_index, wos_documents, orcid_works]
+        f["sources"] = st.multiselect("Source", ["Scopus", "Web of Science", "ORCID"],
+                                      placeholder="All sources", key=fkey("sources"))
+        f["years"] = year_filter(frames)
+        f["types"] = st.multiselect("Document type", options_of(frames, TYPE_COLS),
+                                    placeholder="All types", key=fkey("types"))
+        f["title"] = st.text_input("Title keyword", placeholder="e.g. machine learning",
+                                   key=fkey("title")).strip()
+        f["doi_only"] = st.checkbox("Only records with DOI", key=fkey("doi"))
+    elif page == "Publications":
+        f["title"] = st.text_input("Title keyword", placeholder="e.g. machine learning",
+                                   key=fkey("title")).strip()
+        f["years"] = year_filter([publications])
+        f["types"] = st.multiselect("Document type", options_of([publications], TYPE_COLS),
+                                    placeholder="All types", key=fkey("types"))
+        f["journals"] = st.multiselect("Journal / source", options_of([publications], JOURNAL_COLS),
+                                       placeholder="All journals", key=fkey("journals"))
+        if find_column(publications, CITATION_COLS):
+            f["min_citations"] = st.number_input("Minimum citations", 0, step=1, key=fkey("cites"))
+        f["doi_only"] = st.checkbox("Only records with DOI", key=fkey("doi"))
+    elif page == "Scopus Author Profiles" and not scopus_profiles.empty:
+        p = scopus_profiles
+        known = lambda col: sorted({v for v in p[col] if v and v != "Not available"}, key=str.lower)
+        f["search"] = st.text_input("Name or Scopus ID", placeholder="Search authors",
+                                    key=fkey("search")).strip()
+        f["affiliations"] = st.multiselect("Affiliation", known("affiliation_name"),
+                                           placeholder="All affiliations", key=fkey("aff"))
+        f["countries"] = st.multiselect("Country", known("country"),
+                                        placeholder="All countries", key=fkey("country"))
+        subjects = sorted({s.strip() for v in p["subject_areas"] for s in str(v).split(",") if s.strip()})
+        f["subjects"] = st.multiselect("Subject area", subjects,
+                                       placeholder="All subjects", key=fkey("subjects"))
+        f["min_docs"] = st.number_input("Minimum documents", 0, step=1, key=fkey("mindocs"))
+        f["only_orcid"] = st.checkbox("Only with ORCID", key=fkey("orcid"))
+    elif page in ("Journals & Sources", "Citation Analysis"):
+        frame = sources if page == "Journals & Sources" else citation_history
+        f["sources"] = st.multiselect("Source", options_of([frame], SOURCE_COLS),
+                                      placeholder="All sources", key=fkey("src"))
+    else:
+        return f
+    st.button("Reset filters", on_click=reset_filters, width="stretch", key="reset_filters")
+    return f
+
+
+def show_active_filters(f):
+    names = {"sources": "Source", "years": "Years", "types": "Type", "journals": "Journal",
+             "title": "Title", "doi_only": "With DOI", "min_citations": "Min citations",
+             "search": "Search", "affiliations": "Affiliation", "countries": "Country",
+             "subjects": "Subject", "min_docs": "Min documents", "only_orcid": "With ORCID"}
+    chips = ""
+    for key, value in f.items():
+        if not value:
+            continue
+        if value is True:
+            label = names[key]
+        elif key == "years":
+            label = f"{names[key]}: {value[0]}–{value[1]}"
+        elif isinstance(value, list):
+            shown = ", ".join(value[:2]) + (f" +{len(value) - 2}" if len(value) > 2 else "")
+            label = f"{names[key]}: {shown}"
+        else:
+            label = f"{names[key]}: {value}"
+        chips += f'<span class="chip">{html.escape(label)}</span>'
+    if chips:
+        st.markdown(f'<div class="active-filters">{chips}</div>', unsafe_allow_html=True)
+
+
+def report_skipped(skipped):
+    if skipped:
+        st.caption("Filter not applied where the table has no such column: " + ", ".join(sorted(set(skipped))) + ".")
+
+
+# ============================================================
 # UI HELPERS AND STYLING
 # ============================================================
 
@@ -757,29 +931,34 @@ st.markdown(
     .hero-title b {{ font-family:'Source Serif 4',serif; color:{MAROON}; font-size:24px; letter-spacing:.1em; }}
     .hero-title span {{ display:block; color:{MUTED}; font-size:12px; }}
 
-    /* Sidebar: stays collapsible so small screens remain usable */
-    [data-testid="stSidebar"] {{ background:{DARK_MAROON}; top:var(--head); height:calc(100vh - var(--head)); }}
-    [data-testid="stSidebar"] p, [data-testid="stSidebar"] h2, [data-testid="stSidebar"] div {{ color:#F4E9EB; }}
+    /* Sidebar: navigation on top, filters below; collapsible on small screens */
+    [data-testid="stSidebar"] {{ background:#fff; border-right:1px solid {BORDER}; top:var(--head); height:calc(100vh - var(--head)); }}
     [data-testid="stSidebarCollapsedControl"], [data-testid="collapsedControl"] {{ top:calc(var(--head) + 8px) !important; }}
-    [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {{ gap:4px; }}
-    [data-testid="stSidebar"] .stButton button {{ width:100%; min-height:42px; justify-content:flex-start; padding:0 14px; border:0; border-radius:8px; background:transparent; box-shadow:none; }}
-    [data-testid="stSidebar"] .stButton button > div {{ justify-content:flex-start; width:100%; }}
-    [data-testid="stSidebar"] .stButton button p {{ font-size:14px; font-weight:500; }}
-    [data-testid="stSidebar"] .stButton button:hover {{ background:rgba(255,255,255,.09); }}
-    [data-testid="stSidebar"] .stButton button[kind="primary"], [data-testid="stSidebar"] [data-testid="stBaseButton-primary"] {{ background:rgba(201,162,77,.18); box-shadow:inset 3px 0 0 {GOLD}; }}
-    [data-testid="stSidebar"] .stButton button[kind="primary"] p, [data-testid="stSidebar"] [data-testid="stBaseButton-primary"] p {{ color:#fff; font-weight:700; }}
-    .side-brand {{ text-align:center; padding-bottom:14px; margin-bottom:10px; border-bottom:1px solid rgba(255,255,255,.12); }}
-    .side-logo {{ width:64px; height:64px; border-radius:50%; background:#fff; padding:6px; object-fit:contain; }}
-    .side-brand small {{ display:block; margin-top:6px; font-size:12px; opacity:.75; }}
+    [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {{ gap:6px; }}
+    [data-testid="stSidebar"] [class*="st-key-nav_"] button {{ width:100%; min-height:40px; justify-content:flex-start; padding:0 14px; border:0; border-radius:10px; background:transparent; box-shadow:none; color:{INK}; }}
+    [data-testid="stSidebar"] [class*="st-key-nav_"] button > div {{ justify-content:flex-start; width:100%; }}
+    [data-testid="stSidebar"] [class*="st-key-nav_"] button p {{ font-size:14px; font-weight:500; }}
+    [data-testid="stSidebar"] [class*="st-key-nav_"] button:hover {{ background:{SOFT_GOLD}; }}
+    [data-testid="stSidebar"] [class*="st-key-nav_"] button[kind="primary"] {{ background:{MAROON}; color:#fff; }}
+    [data-testid="stSidebar"] [class*="st-key-nav_"] button[kind="primary"] p {{ color:#fff; font-weight:700; }}
+    [data-testid="stSidebar"] label p {{ font-size:12.5px; font-weight:600; color:{INK}; }}
+    .st-key-reset_filters button {{ background:#fff; color:{MAROON}; border:1px solid {BORDER}; border-radius:10px; margin-top:6px; }}
+    .st-key-reset_filters button:hover {{ border-color:{MAROON}; background:{SOFT_GOLD}; }}
+    .side-brand {{ text-align:center; padding-bottom:12px; margin-bottom:6px; border-bottom:1px solid {BORDER}; }}
+    .side-logo {{ width:60px; height:60px; object-fit:contain; }}
+    .side-brand small {{ display:block; margin-top:6px; font-size:12px; color:{MUTED}; }}
+    .side-heading {{ font-size:14px; font-weight:700; color:{MAROON}; border-top:1px solid {BORDER}; padding:14px 0 8px; margin-top:8px; }}
+    [data-testid="stSidebarHeader"] {{ height:2.25rem; padding-top:6px; padding-bottom:0; margin-bottom:0; }}
+    .active-filters {{ margin:-4px 0 8px; }}
 
     /* Headings */
-    .page-title {{ font-family:'Source Serif 4',serif; font-size:30px; font-weight:700; color:{INK}; }}
-    .page-sub {{ color:{MUTED}; font-size:14px; margin-bottom:12px; max-width:75ch; }}
+    .page-title {{ border-left:4px solid {GOLD}; padding-left:12px; font-family:'Source Serif 4',serif; font-size:30px; font-weight:700; color:{INK}; }}
+    .page-sub {{ color:{MUTED}; font-size:14px; margin:2px 0 12px 16px; max-width:75ch; }}
     .section-title {{ font-size:15px; font-weight:700; color:{INK}; margin:4px 0; }}
 
     /* KPI cards */
     .kpi-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:14px; margin:6px 0 10px; }}
-    .kpi-card {{ background:#fff; border:1px solid {BORDER}; border-radius:12px; padding:16px 18px; }}
+    .kpi-card {{ background:#fff; border:1px solid {BORDER}; border-top:3px solid {MAROON}; border-radius:14px; padding:16px 18px; box-shadow:0 2px 10px rgba(31,36,51,.05); }}
     .kpi-top {{ display:flex; justify-content:space-between; align-items:center; gap:8px; }}
     .kpi-label {{ color:{MUTED}; font-size:12.5px; font-weight:600; }}
     .kpi-icon {{ background:{SOFT_GOLD}; border-radius:8px; padding:4px 7px; font-size:15px; }}
@@ -787,7 +966,7 @@ st.markdown(
     .kpi-note {{ color:{MUTED}; font-size:12px; }}
 
     /* Panels, tabs, inputs */
-    [data-testid="stVerticalBlockBorderWrapper"], [data-testid="stMetric"] {{ background:#fff; border-color:{BORDER}; border-radius:12px; }}
+    [data-testid="stVerticalBlockBorderWrapper"], [data-testid="stMetric"] {{ background:#fff; border-color:{BORDER}; border-radius:14px; }}
     [data-testid="stMetric"] {{ border:1px solid {BORDER}; padding:12px 14px; }}
     [data-testid="stMetricValue"] {{ color:{MAROON}; font-size:22px; }}
     .stTabs [data-baseweb="tab-list"] {{ gap:24px; border-bottom:1px solid {BORDER}; }}
@@ -797,6 +976,8 @@ st.markdown(
     .block-container .stButton button, .stDownloadButton button, .stLinkButton a {{ background:#fff; color:{MAROON}; border:1px solid {MAROON}; border-radius:8px; font-weight:600; }}
     .block-container .stButton button:hover, .stDownloadButton button:hover, .stLinkButton a:hover {{ background:{MAROON}; color:#fff; }}
     .stDownloadButton button:hover p, .block-container .stButton button:hover p, .stLinkButton a:hover p {{ color:#fff; }}
+
+    [class*="st-key-panel_"] {{ background:#fff; border-radius:14px; box-shadow:0 2px 10px rgba(31,36,51,.05); }}
 
     /* Author profile */
     .profile-card {{ background:#fff; border:1px solid {BORDER}; border-radius:12px; padding:22px; margin:6px 0 16px; display:flex; gap:20px; flex-wrap:wrap; }}
@@ -859,8 +1040,6 @@ def show_footer():
 # ============================================================
 
 show_header()
-show_database_diagnostics()
-
 
 with st.sidebar:
     b64 = logo_b64()
@@ -886,22 +1065,18 @@ with st.sidebar:
         st.session_state["page"] = NAV_ITEMS[0][1]
     for icon, name in NAV_ITEMS:
         active = st.session_state["page"] == name
-        try:
-            clicked = st.button(
-                f"{icon}  {name}", key=f"nav_{name}",
-                type="primary" if active else "secondary",
-                width="stretch"
-            )
-        except TypeError:
-            clicked = st.button(
-                f"{icon}  {name}", key=f"nav_{name}",
-                type="primary" if active else "secondary",
-                width="stretch"
-            )
+        clicked = st.button(
+            f"{icon}  {name}", key=f"nav_{name}",
+            type="primary" if active else "secondary",
+            width="stretch"
+        )
         if clicked and not active:
             st.session_state["page"] = name
             st.rerun()
     page = st.session_state["page"]
+    if page not in ("Admin Dashboard", "About AURIA"):
+        st.markdown('<div class="side-heading">Filters</div>', unsafe_allow_html=True)
+    filters = render_filters(page)
     st.markdown("---")
     st.caption("ALLIANCE UNIVERSITY")
     st.caption("Central Library · Bengaluru")
@@ -917,10 +1092,23 @@ if page == "Dashboard Overview":
         "Explore institutional research records by source. DOI is used as the preferred cross-source document matching key."
     )
 
+    show_active_filters(filters)
+    picked = filters.get("sources") or ["Scopus", "Web of Science", "ORCID"]
+    all_sources = not filters.get("sources")
+    filtering = any(filters.values())
+    skipped = []
+    empty = pd.DataFrame()
+    scopus_view = apply_filters(scopus_index, filters, "Scopus", skipped) if "Scopus" in picked else empty
+    wos_view = apply_filters(wos_documents, filters, "Web of Science", skipped) if "Web of Science" in picked else empty
+    orcid_view = apply_filters(orcid_works, filters, "ORCID", skipped) if "ORCID" in picked else empty
+    # The canonical table is not split by provider, so it is left out when sources are picked.
+    pubs_view = apply_filters(publications, filters, "publications", skipped) if all_sources else empty
+
     overall = get_overview_metrics(
-        publications, authors, sources, scopus_index,
-        wos_documents, orcid_works, orcid_profiles
+        pubs_view, authors, empty if filtering else sources, scopus_view,
+        wos_view, orcid_view, empty if filtering else orcid_profiles
     )
+    report_skipped(skipped)
 
     tab_overview, tab_scopus, tab_wos, tab_orcid, tab_other = st.tabs([
         "Overview", "Scopus", "Web of Science", "ORCID", "Other Sources"
@@ -930,60 +1118,74 @@ if page == "Dashboard Overview":
         section("Overall Research Overview")
         kpi_row([
             ("Total Unique Documents", f"{overall['documents']:,}", "DOI-first cross-source count", "📄"),
-            ("Total Authors", f"{overall['authors']:,}", "Canonical author records", "👥"),
+            ("Total Authors", f"{overall['authors']:,}", "All records (not filtered)" if filtering else "Canonical author records", "👥"),
             ("Total Sources", f"{overall['sources']:,}", "Contributing databases", "🌐"),
             ("Duplicate DOI Groups", f"{overall['duplicate_dois']:,}", "Across source tables", "♻️"),
         ])
         left, right = st.columns([1.4, 1])
         with left:
-            bar_panel("Publication Trend", year_counts(publications), "Year", "Documents")
+            if all_sources:
+                bar_panel("Publication Trend", year_counts(pubs_view), "Year", "Documents")
+            else:
+                trend = [year_counts(df).assign(Source=name) for name, df in
+                         [("Scopus", scopus_view), ("Web of Science", wos_view), ("ORCID", orcid_view)]
+                         if name in picked and not df.empty]
+                bar_panel("Publication Trend", pd.concat(trend) if trend else empty,
+                          "Year", "Documents", color="Source")
         with right:
             bar_panel("Records by Source", pd.DataFrame({
-                "Source": ["Scopus", "Web of Science", "ORCID"],
-                "Records": [len(scopus_index), len(wos_documents), len(orcid_works)],
+                "Source": picked,
+                "Records": [len({"Scopus": scopus_view, "Web of Science": wos_view, "ORCID": orcid_view}[s])
+                            for s in picked],
             }), "Source", "Records", horizontal=True)
 
     with tab_scopus:
         section("Scopus Research Data")
-        scopus_citations = provider_citation_total(scopus_index)
+        if "Scopus" not in picked:
+            st.info("Scopus is not selected in the Source filter.")
+        scopus_citations = provider_citation_total(scopus_view)
         scopus_author_ids = provider_author_count(candidates, ["scopus_author_id", "authid", "scopus_id"]) or len(scopus_profiles)
-        scopus_doi_col = find_column(scopus_index, ["doi", "prism_doi"])
-        scopus_with_doi = int(scopus_index[scopus_doi_col].apply(lambda x: bool(normalized_identifier(x))).sum()) if scopus_doi_col else 0
+        scopus_doi_col = find_column(scopus_view, ["doi", "prism_doi"])
+        scopus_with_doi = int(scopus_view[scopus_doi_col].apply(lambda x: bool(normalized_identifier(x))).sum()) if scopus_doi_col else 0
         kpi_row([
-            ("Scopus Documents", f"{len(scopus_index):,}", "Scopus document index", "🔎"),
-            ("Author Profiles", f"{scopus_author_ids:,}", "Discovered Scopus Author IDs", "👤"),
+            ("Scopus Documents", f"{len(scopus_view):,}", "Scopus document index", "🔎"),
+            ("Author Profiles", f"{scopus_author_ids:,}", "All discovered IDs (not filtered)" if filtering else "Discovered Scopus Author IDs", "👤"),
             ("Citations", f"{scopus_citations:,}" if scopus_citations is not None else "N/A", "When available in stored records", "📈"),
             ("DOI Records", f"{scopus_with_doi:,}", "Documents with DOI", "🔗"),
         ])
-        bar_panel("Scopus Documents by Year", year_counts(scopus_index), "Year", "Documents")
+        bar_panel("Scopus Documents by Year", year_counts(scopus_view), "Year", "Documents")
 
     with tab_wos:
         section("Web of Science Research Data")
-        wos_doi_col = find_column(wos_documents, ["doi", "di"])
-        wos_with_doi = int(wos_documents[wos_doi_col].apply(lambda x: bool(normalized_identifier(x))).sum()) if wos_doi_col else 0
-        wos_author_count = provider_author_count(wos_documents, ["wos_author_id", "researcher_id", "author_id"])
+        if "Web of Science" not in picked:
+            st.info("Web of Science is not selected in the Source filter.")
+        wos_doi_col = find_column(wos_view, ["doi", "di"])
+        wos_with_doi = int(wos_view[wos_doi_col].apply(lambda x: bool(normalized_identifier(x))).sum()) if wos_doi_col else 0
+        wos_author_count = provider_author_count(wos_view, ["wos_author_id", "researcher_id", "author_id"])
         kpi_row([
-            ("WoS Documents", f"{len(wos_documents):,}", "Records retrieved from WoS", "🌐"),
+            ("WoS Documents", f"{len(wos_view):,}", "Records retrieved from WoS", "🌐"),
             ("Authors", f"{wos_author_count:,}", "Distinct author identifiers", "👥"),
             ("Citation Data", "Not supplied", "Current stored API response has no citation data", "📈"),
             ("DOI Records", f"{wos_with_doi:,}", "Documents with DOI", "🔗"),
         ])
-        bar_panel("Web of Science Documents by Year", year_counts(wos_documents), "Year", "Documents")
+        bar_panel("Web of Science Documents by Year", year_counts(wos_view), "Year", "Documents")
 
     with tab_orcid:
         section("ORCID Research Data")
-        orcid_doi_col = find_column(orcid_works, ["doi", "external_doi"])
-        orcid_with_doi = int(orcid_works[orcid_doi_col].apply(lambda x: bool(normalized_identifier(x))).sum()) if orcid_doi_col else 0
+        if "ORCID" not in picked:
+            st.info("ORCID is not selected in the Source filter.")
+        orcid_doi_col = find_column(orcid_view, ["doi", "external_doi"])
+        orcid_with_doi = int(orcid_view[orcid_doi_col].apply(lambda x: bool(normalized_identifier(x))).sum()) if orcid_doi_col else 0
         orcid_researchers = provider_author_count(orcid_profiles, ["orcid", "orcid_id", "orcid_identifier"]) or len(orcid_profiles)
-        orcid_year_col = find_column(orcid_works, ["publication_year", "year"])
-        orcid_years = int(orcid_works[orcid_year_col].dropna().nunique()) if orcid_year_col else 0
+        orcid_year_col = find_column(orcid_view, ["publication_year", "year"])
+        orcid_years = int(orcid_view[orcid_year_col].dropna().nunique()) if orcid_year_col else 0
         kpi_row([
-            ("ORCID Researchers", f"{orcid_researchers:,}", "Researcher profiles", "🆔"),
-            ("ORCID Works", f"{len(orcid_works):,}", "Works linked to ORCID profiles", "📚"),
+            ("ORCID Researchers", f"{orcid_researchers:,}", "All profiles (not filtered)" if filtering else "Researcher profiles", "🆔"),
+            ("ORCID Works", f"{len(orcid_view):,}", "Works linked to ORCID profiles", "📚"),
             ("Works with DOI", f"{orcid_with_doi:,}", "DOI identifiers available", "🔗"),
             ("Publication Years", f"{orcid_years:,}", "Distinct years represented", "🗓"),
         ])
-        bar_panel("ORCID Works by Year", year_counts(orcid_works), "Year", "Documents")
+        bar_panel("ORCID Works by Year", year_counts(orcid_view), "Year", "Documents")
 
     with tab_other:
         section("Other Research Sources")
@@ -1013,41 +1215,39 @@ elif page == "Scopus Author Profiles":
         st.error("No Scopus author profiles found.")
         st.write("Database columns:", get_columns("candidate_author_profiles"))
     else:
+        show_active_filters(filters)
         df = scopus_profiles.copy()
+        if filters.get("search"):
+            term = filters["search"]
+            df = df[df["author_name"].str.contains(term, case=False, na=False, regex=False)
+                    | df["scopus_author_id"].str.contains(term, case=False, na=False, regex=False)]
+        if filters.get("affiliations"):
+            df = df[df["affiliation_name"].isin(filters["affiliations"])]
+        if filters.get("countries"):
+            df = df[df["country"].isin(filters["countries"])]
+        if filters.get("subjects"):
+            wanted = set(filters["subjects"])
+            df = df[df["subject_areas"].apply(
+                lambda v: bool(wanted & {s.strip() for s in str(v).split(",")})).astype(bool)]
+        if filters.get("min_docs"):
+            df = df[df["document_count"] >= filters["min_docs"]]
+        if filters.get("only_orcid"):
+            df = df[~df["orcid"].isin(["", "Not available"])]
         named_profiles = int((df["author_name"] != "Name unavailable").sum())
         affiliated_profiles = int((df["affiliation_name"] != "Not available").sum())
         total_documents = int(df["document_count"].sum())
         kpi_row([
-            ("Discovered Profiles", f"{len(df):,}", "Unique Scopus authors", "👤"),
+            ("Matching Profiles", f"{len(df):,}", "Unique Scopus authors", "👤"),
             ("With Names", f"{named_profiles:,}", "Name available", "🏷"),
             ("With Affiliation", f"{affiliated_profiles:,}", "Affiliation available", "🏛"),
             ("Scopus Documents", f"{total_documents:,}", "Combined document count", "📄"),
         ])
-        st.markdown("<div style='height:18px'></div>", unsafe_allow_html=True)
         top = df.nlargest(10, "document_count")
         bar_panel("Top 10 Profiles by Scopus Documents", pd.DataFrame({
             "Author": top["author_name"] + " (" + top["scopus_author_id"] + ")",
             "Documents": top["document_count"],
         }), "Author", "Documents", horizontal=True)
-        with st.container(border=True):
-            section("Find an Author")
-            f1, f2 = st.columns([3, 1])
-            with f1:
-                search = st.text_input(
-                    "Search",
-                    placeholder="🔍  Search author name or Scopus Author ID",
-                    label_visibility="collapsed"
-                )
-            with f2:
-                only_orcid = st.checkbox("Only with ORCID")
-            filtered = df.copy()
-            if search:
-                name_match = filtered["author_name"].str.contains(search, case=False, na=False)
-                id_match = filtered["scopus_author_id"].str.contains(search, case=False, na=False)
-                filtered = filtered[name_match | id_match]
-            if only_orcid:
-                filtered = filtered[filtered["orcid"] != "Not available"]
-            st.caption(f"Matching profiles: **{len(filtered):,}**")
+        filtered = df
         if not filtered.empty:
             st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
             labels = [
@@ -1067,7 +1267,7 @@ elif page == "Scopus Author Profiles":
                     <div class="profile-body">
                         <div class="profile-name">{html.escape(str(author["author_name"]))}</div>
                         <div class="profile-meta"><b>Scopus ID:</b> {html.escape(str(author_id))}
-                            &nbsp;·&nbsp; <b>ORCID:</b> {html.escape(str(author["orcid"]))}</div>
+                            &nbsp;·&nbsp; <b>ORCID:</b> {html.escape(str(author["orcid"] or "Not available"))}</div>
                         <div class="profile-meta"><b>Affiliation:</b>
                             {html.escape(str(author["affiliation_name"]))}
                             (ID: {html.escape(str(author["affiliation_id"]))})</div>
@@ -1123,32 +1323,13 @@ elif page == "Publications":
     if publications.empty:
         st.warning("No publication records found.")
     else:
-        df = publications.copy()
-        with st.container(border=True):
-            section("Filters")
-            fcol1, fcol2 = st.columns([1, 1])
-            year_col = find_column(df, ["publication_year", "year"])
-            if year_col:
-                years = sorted(
-                    pd.to_numeric(df[year_col], errors="coerce").dropna().astype(int).unique().tolist(),
-                    reverse=True
-                )
-                if years:
-                    with fcol1:
-                        selected_years = st.multiselect("Publication Year", years, default=years)
-                    if len(selected_years) < len(years):
-                        df = df[pd.to_numeric(df[year_col], errors="coerce").isin(selected_years)]
-            title_col = find_column(df, ["title", "document_title"])
-            if title_col:
-                with fcol2:
-                    search = st.text_input("Search Publication Title", placeholder="Type a keyword…")
-                if search:
-                    df = df[df[title_col].astype(str).str.contains(search, case=False, na=False)]
-        st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
-        with st.container(border=True):
-            kpi_row([("Matching Publications", f"{len(df):,}", "Based on the filters above", "📄")])
+        show_active_filters(filters)
+        skipped = []
+        df = apply_filters(publications, filters, "publications", skipped)
+        report_skipped(skipped)
+        kpi_row([("Matching Publications", f"{len(df):,}", f"of {len(publications):,} total", "📄")])
         bar_panel("Matching Publications by Year", year_counts(df), "Year", "Documents")
-        with st.container(border=True):
+        with st.container(border=True, key="panel_box1"):
             section("Publication Records")
             publication_table(df)
 
@@ -1162,11 +1343,14 @@ elif page == "Journals & Sources":
     if sources.empty:
         st.warning("No publication source records found.")
     else:
-        kpi_row([("Source Records", f"{len(sources):,}", "Total entries", "📚")])
-        st.markdown("<div style='height:14px'></div>", unsafe_allow_html=True)
-        source_col = find_column(sources, ["source_name", "database", "source"])
+        show_active_filters(filters)
+        source_col = find_column(sources, SOURCE_COLS)
+        view = sources
+        if source_col and filters.get("sources"):
+            view = sources[sources[source_col].astype(str).str.strip().isin(filters["sources"])]
+        kpi_row([("Source Records", f"{len(view):,}", "Matching entries", "📚")])
         if source_col:
-            counts = sources[source_col].fillna("Not specified").value_counts()
+            counts = view[source_col].fillna("Not specified").value_counts()
             kpi_row([(str(name), f"{n:,}", "Records", "🌐") for name, n in counts.items()])
             bar_panel("Source-wise Records", pd.DataFrame({"Source": counts.index, "Records": counts.values}),
                       "Source", "Records", horizontal=True)
@@ -1181,19 +1365,23 @@ elif page == "Citation Analysis":
     if citation_history.empty:
         st.warning("No citation history records are available.")
     else:
-        source_col = find_column(citation_history, ["source_name", "source"])
+        show_active_filters(filters)
+        source_col = find_column(citation_history, SOURCE_COLS)
         citation_col = find_column(citation_history, ["citation_count", "citedby_count"])
+        history = citation_history
+        if source_col and filters.get("sources"):
+            history = history[history[source_col].astype(str).str.strip().isin(filters["sources"])]
         if source_col and citation_col:
-            summary = citation_history.copy()
+            summary = history.copy()
             summary[citation_col] = pd.to_numeric(summary[citation_col], errors="coerce").fillna(0)
             summary = summary.groupby(source_col)[citation_col].sum().reset_index()
             kpi_row([
-                ("History Records", f"{len(citation_history):,}", "Citation snapshots", "🗂"),
-                ("Total Citations", f"{int(summary[citation_col].sum()):,}", "Summed across sources", "📈"),
+                ("History Records", f"{len(history):,}", "Citation snapshots", "🗂"),
+                ("Total Citations", f"{int(summary[citation_col].sum()):,}", "Summed across snapshots", "📈"),
             ])
             bar_panel("Citations by Source", summary, source_col, citation_col, horizontal=True)
         else:
-            kpi_row([("History Records", f"{len(citation_history):,}", "Citation snapshots", "🗂")])
+            kpi_row([("History Records", f"{len(history):,}", "Citation snapshots", "🗂")])
 
 
 # ============================================================
@@ -1217,6 +1405,7 @@ elif page == "Admin Dashboard":
             else:
                 st.error("Incorrect password.")
     else:
+        show_database_diagnostics()
         c1, c2 = st.columns(2)
         if c1.button("🔄 Refresh data"):
             st.cache_data.clear()
@@ -1232,13 +1421,13 @@ elif page == "Admin Dashboard":
         if not tables:
             st.info("No tables found in the database.")
         else:
-            with st.container(border=True):
+            with st.container(border=True, key="panel_box2"):
                 section("Download Everything")
                 st.download_button(
                     "⬇ All tables (ZIP of CSV files)", data=all_tables_zip(),
                     file_name=f"auria_data_{datetime.now():%Y%m%d}.zip", mime="application/zip"
                 )
-            with st.container(border=True):
+            with st.container(border=True, key="panel_box3"):
                 section("Download One Table")
                 selected = st.selectbox("Table", tables)
                 st.caption(f"{safe_count(selected):,} rows")
@@ -1247,7 +1436,7 @@ elif page == "Admin Dashboard":
                     file_name=f"{selected}.csv", mime="text/csv"
                 )
             if not scopus_profiles.empty:
-                with st.container(border=True):
+                with st.container(border=True, key="panel_box4"):
                     section("Scopus Author Profiles (cleaned)")
                     st.download_button(
                         "⬇ Download author profiles",
