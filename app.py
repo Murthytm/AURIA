@@ -730,8 +730,15 @@ SOURCE_COLS = ["source_name", "database", "source"]
 
 
 def fkey(name):
-    # Changing the version number gives every filter widget a fresh (empty) state.
-    return f"flt_{st.session_state.get('filter_version', 0)}_{name}"
+    # Keep widget state separate on each page. Several pages have filters with
+    # different option lists and year ranges; sharing keys can trigger
+    # StreamlitDuplicateElementKey / widget-state errors after navigation.
+    page_scope = str(
+        st.session_state.get("auria_page_navigation", "dashboard")
+    ).strip().lower()
+    page_scope = re.sub(r"[^a-z0-9]+", "_", page_scope).strip("_") or "dashboard"
+    version = st.session_state.get("filter_version", 0)
+    return f"flt_{version}_{page_scope}_{name}"
 
 
 def reset_filters():
@@ -755,18 +762,40 @@ def options_of(frames, candidates):
 
 
 def year_filter(frames):
-    """Year slider. Returns None when the full range is selected."""
-    found = [y.dropna() for y in (years_of(df) for df in frames) if y is not None]
-    found = [y for y in found if not y.empty]
+    """Safe year-range filter; returns None when no filtering is needed."""
+    found = []
+    for frame in frames:
+        values = years_of(frame)
+        if values is not None and not values.dropna().empty:
+            # Ignore malformed years and impossible values before creating a slider.
+            values = values.dropna()
+            values = values[values.between(1000, 9999)]
+            if not values.empty:
+                found.append(values)
+
     if not found:
+        st.caption("Publication-year filtering is unavailable for these records.")
         return None
-    low = int(min(y.min() for y in found))
-    high = int(max(y.max() for y in found))
-    if low == high:
+
+    low = int(min(values.min() for values in found))
+    high = int(max(values.max() for values in found))
+    if low >= high:
         st.caption(f"Publication year: {low}")
         return None
-    chosen = st.slider("Publication year", low, high, (low, high), key=fkey("years"))
-    return None if chosen == (low, high) else chosen
+
+    try:
+        chosen = st.slider(
+            "Publication year",
+            min_value=low,
+            max_value=high,
+            value=(low, high),
+            step=1,
+            key=fkey("years"),
+        )
+        return None if chosen == (low, high) else chosen
+    except (TypeError, ValueError) as exc:
+        st.warning(f"Year filter is unavailable for this selection: {exc}")
+        return None
 
 
 def apply_filters(df, f, name, skipped):
