@@ -13,6 +13,14 @@ from datetime import datetime
 import pandas as pd
 import streamlit as st
 
+# Configure the page before any other Streamlit commands.
+st.set_page_config(
+    page_title="AURIA | Alliance University",
+    page_icon="📚",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
 try:
     import plotly.express as px
     PLOTLY_AVAILABLE = True
@@ -37,38 +45,6 @@ PAGE_BG = "#F7F6F3"
 INK = "#1F2433"
 MUTED = "#4B5563"
 BORDER = "#D9D4CA"
-
-# The app sets its own colours, so it looks the same in light or dark mode
-# and does not depend on a config.toml file.
-THEME = {
-    "theme.base": "light",
-    "theme.primaryColor": MAROON,
-    "theme.backgroundColor": PAGE_BG,
-    "theme.secondaryBackgroundColor": "#FFFFFF",
-    "theme.textColor": INK,
-    "theme.sidebar.backgroundColor": DARK_MAROON,
-    "theme.sidebar.secondaryBackgroundColor": "#5C1B28",
-    "theme.sidebar.textColor": "#FFFFFF",
-    "theme.sidebar.primaryColor": "#E3BC62",
-    "theme.sidebar.borderColor": "#A8707B",
-}
-theme_changed = False
-for option, colour in THEME.items():
-    try:
-        if st.get_option(option) != colour:
-            st._config.set_option(option, colour)
-            theme_changed = True
-    except Exception:  # older Streamlit versions do not know every option
-        pass
-if theme_changed:
-    st.rerun()  # send the new colours to the browser straight away
-
-st.set_page_config(
-    page_title="AURIA | Alliance University",
-    page_icon="📚",
-    layout="wide",
-    initial_sidebar_state="expanded"
-)
 
 
 # ============================================================
@@ -965,12 +941,12 @@ st.markdown(
     /* Button that reopens a closed panel */
     [data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapsedControl"] button {{ background:{MAROON} !important; border-radius:8px; width:44px; height:36px; box-shadow:0 2px 8px rgba(31,36,51,.3); }}
     [data-testid="stExpandSidebarButton"] *, [data-testid="stSidebarCollapsedControl"] button * {{ color:#fff !important; }}
-    [data-testid="stSidebar"] [class*="st-key-nav_"] button {{ width:100%; min-height:44px; justify-content:flex-start; padding:0 14px; border:0; border-radius:10px; background:transparent; box-shadow:none; }}
-    [data-testid="stSidebar"] [class*="st-key-nav_"] button > div {{ justify-content:flex-start; width:100%; }}
-    [data-testid="stSidebar"] [class*="st-key-nav_"] button p {{ font-size:15px; font-weight:500; color:#fff; }}
-    [data-testid="stSidebar"] [class*="st-key-nav_"] button:hover {{ background:rgba(255,255,255,.12); }}
-    [data-testid="stSidebar"] [class*="st-key-nav_"] button[kind="primary"] {{ background:{GOLD}; }}
-    [data-testid="stSidebar"] [class*="st-key-nav_"] button[kind="primary"] p {{ color:{DARK_MAROON}; font-weight:700; }}
+    [data-testid="stSidebar"] [role="radiogroup"] {{ gap:5px; }}
+    [data-testid="stSidebar"] [role="radiogroup"] label {{ width:100%; min-height:42px; padding:8px 12px; border-radius:9px; color:#fff; background:transparent; }}
+    [data-testid="stSidebar"] [role="radiogroup"] label:hover {{ background:rgba(255,255,255,.12); }}
+    [data-testid="stSidebar"] [role="radiogroup"] label p {{ color:#fff; font-size:14px; font-weight:500; }}
+    [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) {{ background:{GOLD}; }}
+    [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) p {{ color:{DARK_MAROON}; font-weight:700; }}
     [data-testid="stSidebar"] label p {{ font-size:14px; font-weight:600; color:#fff; }}
     [data-testid="stSidebar"] .st-key-reset_filters button {{ background:#fff; border:0; border-radius:10px; margin-top:8px; min-height:42px; }}
     [data-testid="stSidebar"] .st-key-reset_filters button p {{ color:{MAROON}; font-weight:700; }}
@@ -1071,6 +1047,7 @@ def show_footer():
 # ============================================================
 
 show_header()
+show_database_diagnostics()
 
 with st.sidebar:
     b64 = logo_b64()
@@ -1092,19 +1069,17 @@ with st.sidebar:
         ("🔐", "Admin Dashboard"),
         ("ℹ️", "About AURIA"),
     ]
-    if "page" not in st.session_state:
-        st.session_state["page"] = NAV_ITEMS[0][1]
-    for icon, name in NAV_ITEMS:
-        active = st.session_state["page"] == name
-        clicked = st.button(
-            f"{icon}  {name}", key=f"nav_{name}",
-            type="primary" if active else "secondary",
-            width="stretch"
-        )
-        if clicked and not active:
-            st.session_state["page"] = name
-            st.rerun()
-    page = st.session_state["page"]
+    # Native radio navigation updates the selected page automatically.
+    page = st.radio(
+        "Navigation",
+        options=[name for _, name in NAV_ITEMS],
+        format_func=lambda name: next(
+            f"{icon}  {label}" for icon, label in NAV_ITEMS if label == name
+        ),
+        index=0,
+        key="auria_page_navigation",
+        label_visibility="collapsed"
+    )
     if page not in ("Admin Dashboard", "About AURIA"):
         st.markdown('<div class="side-heading">Filters</div>', unsafe_allow_html=True)
     filters = render_filters(page)
