@@ -35,8 +35,33 @@ GOLD = "#C9A24D"
 SOFT_GOLD = "#F6EEDB"
 PAGE_BG = "#F7F6F3"
 INK = "#1F2433"
-MUTED = "#6B7280"
-BORDER = "#E8E5DF"
+MUTED = "#4B5563"
+BORDER = "#D9D4CA"
+
+# The app sets its own colours, so it looks the same in light or dark mode
+# and does not depend on a config.toml file.
+THEME = {
+    "theme.base": "light",
+    "theme.primaryColor": MAROON,
+    "theme.backgroundColor": PAGE_BG,
+    "theme.secondaryBackgroundColor": "#FFFFFF",
+    "theme.textColor": INK,
+    "theme.sidebar.backgroundColor": DARK_MAROON,
+    "theme.sidebar.secondaryBackgroundColor": "#5C1B28",
+    "theme.sidebar.textColor": "#FFFFFF",
+    "theme.sidebar.primaryColor": "#E3BC62",
+    "theme.sidebar.borderColor": "#A8707B",
+}
+theme_changed = False
+for option, colour in THEME.items():
+    try:
+        if st.get_option(option) != colour:
+            st._config.set_option(option, colour)
+            theme_changed = True
+    except Exception:  # older Streamlit versions do not know every option
+        pass
+if theme_changed:
+    st.rerun()  # send the new colours to the browser straight away
 
 st.set_page_config(
     page_title="AURIA | Alliance University",
@@ -300,7 +325,7 @@ def bar_panel(title, data, label, value, horizontal=False, color=None):
             )
             fig.update_layout(
                 height=340, plot_bgcolor="white", paper_bgcolor="white", bargap=0.3,
-                font=dict(color=INK, size=12), margin=dict(l=10, r=10, t=24, b=10),
+                font=dict(color=INK, size=14), margin=dict(l=10, r=10, t=24, b=10),
                 legend=dict(title=None, orientation="h", y=1.12)
             )
             fig.update_xaxes(title=None, gridcolor=BORDER, showgrid=horizontal, automargin=True)
@@ -931,39 +956,44 @@ st.markdown(
     .hero-title b {{ font-family:'Source Serif 4',serif; color:{MAROON}; font-size:24px; letter-spacing:.1em; }}
     .hero-title span {{ display:block; color:{MUTED}; font-size:12px; }}
 
-    /* Sidebar: navigation on top, filters below; collapsible on small screens */
-    [data-testid="stSidebar"] {{ background:#fff; border-right:1px solid {BORDER}; top:var(--head); height:calc(100vh - var(--head)); }}
-    [data-testid="stSidebarCollapsedControl"], [data-testid="collapsedControl"] {{ top:calc(var(--head) + 8px) !important; }}
-    [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {{ gap:6px; }}
-    [data-testid="stSidebar"] [class*="st-key-nav_"] button {{ width:100%; min-height:40px; justify-content:flex-start; padding:0 14px; border:0; border-radius:10px; background:transparent; box-shadow:none; color:{INK}; }}
+    /* Left panel: navigation on top, filters below */
+    [data-testid="stSidebar"] {{ background:{DARK_MAROON}; top:var(--head); height:calc(100vh - var(--head)); }}
+    [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {{ gap:7px; }}
+    [data-testid="stSidebar"] [data-testid="stSidebarHeader"] {{ height:2.5rem; padding-top:6px; padding-bottom:0; margin-bottom:0; }}
+    [data-testid="stSidebarCollapseButton"] {{ visibility:visible !important; }}
+    [data-testid="stSidebarCollapseButton"] button, [data-testid="stSidebarCollapseButton"] span {{ color:#fff !important; }}
+    /* Button that reopens a closed panel */
+    [data-testid="stExpandSidebarButton"], [data-testid="stSidebarCollapsedControl"] button {{ background:{MAROON} !important; border-radius:8px; width:44px; height:36px; box-shadow:0 2px 8px rgba(31,36,51,.3); }}
+    [data-testid="stExpandSidebarButton"] *, [data-testid="stSidebarCollapsedControl"] button * {{ color:#fff !important; }}
+    [data-testid="stSidebar"] [class*="st-key-nav_"] button {{ width:100%; min-height:44px; justify-content:flex-start; padding:0 14px; border:0; border-radius:10px; background:transparent; box-shadow:none; }}
     [data-testid="stSidebar"] [class*="st-key-nav_"] button > div {{ justify-content:flex-start; width:100%; }}
-    [data-testid="stSidebar"] [class*="st-key-nav_"] button p {{ font-size:14px; font-weight:500; }}
-    [data-testid="stSidebar"] [class*="st-key-nav_"] button:hover {{ background:{SOFT_GOLD}; }}
-    [data-testid="stSidebar"] [class*="st-key-nav_"] button[kind="primary"] {{ background:{MAROON}; color:#fff; }}
-    [data-testid="stSidebar"] [class*="st-key-nav_"] button[kind="primary"] p {{ color:#fff; font-weight:700; }}
-    [data-testid="stSidebar"] label p {{ font-size:12.5px; font-weight:600; color:{INK}; }}
-    .st-key-reset_filters button {{ background:#fff; color:{MAROON}; border:1px solid {BORDER}; border-radius:10px; margin-top:6px; }}
-    .st-key-reset_filters button:hover {{ border-color:{MAROON}; background:{SOFT_GOLD}; }}
-    .side-brand {{ text-align:center; padding-bottom:12px; margin-bottom:6px; border-bottom:1px solid {BORDER}; }}
-    .side-logo {{ width:60px; height:60px; object-fit:contain; }}
-    .side-brand small {{ display:block; margin-top:6px; font-size:12px; color:{MUTED}; }}
-    .side-heading {{ font-size:14px; font-weight:700; color:{MAROON}; border-top:1px solid {BORDER}; padding:14px 0 8px; margin-top:8px; }}
-    [data-testid="stSidebarHeader"] {{ height:2.25rem; padding-top:6px; padding-bottom:0; margin-bottom:0; }}
+    [data-testid="stSidebar"] [class*="st-key-nav_"] button p {{ font-size:15px; font-weight:500; color:#fff; }}
+    [data-testid="stSidebar"] [class*="st-key-nav_"] button:hover {{ background:rgba(255,255,255,.12); }}
+    [data-testid="stSidebar"] [class*="st-key-nav_"] button[kind="primary"] {{ background:{GOLD}; }}
+    [data-testid="stSidebar"] [class*="st-key-nav_"] button[kind="primary"] p {{ color:{DARK_MAROON}; font-weight:700; }}
+    [data-testid="stSidebar"] label p {{ font-size:14px; font-weight:600; color:#fff; }}
+    [data-testid="stSidebar"] .st-key-reset_filters button {{ background:#fff; border:0; border-radius:10px; margin-top:8px; min-height:42px; }}
+    [data-testid="stSidebar"] .st-key-reset_filters button p {{ color:{MAROON}; font-weight:700; }}
+    .side-brand {{ text-align:center; padding-bottom:12px; margin-bottom:14px; border-bottom:1px solid rgba(255,255,255,.2); }}
+    .side-logo {{ width:64px; height:64px; border-radius:50%; background:#fff; padding:6px; object-fit:contain; }}
+    .side-brand small {{ display:block; margin-top:6px; font-size:13px; color:#F4E9EB; }}
+    .side-heading {{ font-size:17px; font-weight:700; color:#E3BC62; border-top:1px solid rgba(255,255,255,.2); padding:14px 0 8px; margin-top:8px; }}
+    [data-testid="stSidebar"] [data-testid="stCaptionContainer"] p {{ color:#E8D5D9; }}
     .active-filters {{ margin:-4px 0 8px; }}
 
     /* Headings */
     .page-title {{ border-left:4px solid {GOLD}; padding-left:12px; font-family:'Source Serif 4',serif; font-size:30px; font-weight:700; color:{INK}; }}
-    .page-sub {{ color:{MUTED}; font-size:14px; margin:2px 0 12px 16px; max-width:75ch; }}
-    .section-title {{ font-size:15px; font-weight:700; color:{INK}; margin:4px 0; }}
+    .page-sub {{ color:{MUTED}; font-size:16px; margin:2px 0 12px 16px; max-width:75ch; }}
+    .section-title {{ font-size:17px; font-weight:700; color:{INK}; margin:4px 0; }}
 
     /* KPI cards */
     .kpi-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:14px; margin:6px 0 10px; }}
     .kpi-card {{ background:#fff; border:1px solid {BORDER}; border-top:3px solid {MAROON}; border-radius:14px; padding:16px 18px; box-shadow:0 2px 10px rgba(31,36,51,.05); }}
     .kpi-top {{ display:flex; justify-content:space-between; align-items:center; gap:8px; }}
-    .kpi-label {{ color:{MUTED}; font-size:12.5px; font-weight:600; }}
+    .kpi-label {{ color:{INK}; font-size:14px; font-weight:600; }}
     .kpi-icon {{ background:{SOFT_GOLD}; border-radius:8px; padding:4px 7px; font-size:15px; }}
-    .kpi-value {{ color:{MAROON}; font-size:30px; font-weight:700; font-variant-numeric:tabular-nums; margin-top:4px; }}
-    .kpi-note {{ color:{MUTED}; font-size:12px; }}
+    .kpi-value {{ color:{MAROON}; font-size:34px; font-weight:700; font-variant-numeric:tabular-nums; margin-top:4px; }}
+    .kpi-note {{ color:{MUTED}; font-size:13px; }}
 
     /* Panels, tabs, inputs */
     [data-testid="stVerticalBlockBorderWrapper"], [data-testid="stMetric"] {{ background:#fff; border-color:{BORDER}; border-radius:14px; }}
@@ -971,7 +1001,8 @@ st.markdown(
     [data-testid="stMetricValue"] {{ color:{MAROON}; font-size:22px; }}
     .stTabs [data-baseweb="tab-list"] {{ gap:24px; border-bottom:1px solid {BORDER}; }}
     .stTabs [data-baseweb="tab"] {{ padding:10px 2px; background:transparent; }}
-    .stTabs [aria-selected="true"] p {{ color:{MAROON}; font-weight:700; }}
+    .stTabs [role="tab"] p {{ color:{INK}; font-size:15px; font-weight:600; }}
+    .stTabs [role="tab"][aria-selected="true"] p {{ color:{MAROON}; font-weight:700; }}
     .stTabs [data-baseweb="tab-highlight"] {{ background:{MAROON}; height:3px; }}
     .block-container .stButton button, .stDownloadButton button, .stLinkButton a {{ background:#fff; color:{MAROON}; border:1px solid {MAROON}; border-radius:8px; font-weight:600; }}
     .block-container .stButton button:hover, .stDownloadButton button:hover, .stLinkButton a:hover {{ background:{MAROON}; color:#fff; }}
