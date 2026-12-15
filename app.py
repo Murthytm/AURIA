@@ -93,6 +93,54 @@ def get_connection():
     """Open a connection to the existing Neon PostgreSQL database."""
     return get_engine().connect()
 
+def show_database_diagnostics():
+    """Read-only Neon connection and key-table diagnostics; never changes data."""
+    with st.expander("Database connection and data status", expanded=True):
+        try:
+            with get_connection() as conn:
+                db_info = conn.execute(text(
+                    "SELECT current_database(), current_schema()"
+                )).one()
+                st.success(
+                    f"Neon connection successful · Database: {db_info[0]} · "
+                    f"Schema: {db_info[1]}"
+                )
+                rows = conn.execute(text("""
+                    SELECT table_name
+                    FROM information_schema.tables
+                    WHERE table_schema = 'public'
+                      AND table_type = 'BASE TABLE'
+                    ORDER BY table_name
+                """)).fetchall()
+                available = {row[0] for row in rows}
+                key_tables = [
+                    "publications", "authors", "publication_authors",
+                    "scopus_document_index", "wos_documents",
+                    "publication_sources", "faculty"
+                ]
+                counts = []
+                for table_name in key_tables:
+                    if table_name in available:
+                        count = conn.execute(
+                            text(f'SELECT COUNT(*) FROM "{table_name}"')
+                        ).scalar_one()
+                        counts.append({"Table": table_name, "Records": int(count)})
+                    else:
+                        counts.append({"Table": table_name, "Records": "Table not found"})
+                st.dataframe(
+                    pd.DataFrame(counts),
+                    hide_index=True,
+                    width="stretch"
+                )
+                st.caption(f"Public tables detected: {len(available)}. This check is read-only.")
+        except Exception as exc:
+            st.error("Neon database connection/check failed.")
+            st.code(f"{type(exc).__name__}: {exc}")
+            st.caption(
+                "The connection string is not displayed. Check the DATABASE_URL "
+                "secret and Neon role permissions if this error mentions authentication."
+            )
+
 
 @st.cache_data(ttl=60)
 def get_tables():
@@ -257,7 +305,7 @@ def bar_panel(title, data, label, value, horizontal=False):
                 fig.update_yaxes(title=None, type="category", autorange="reversed", automargin=True)
             else:
                 fig.update_xaxes(type="category")
-            st.plotly_chart(fig, use_container_width=True, key=f"chart_{title}")
+            st.plotly_chart(fig, width="stretch", key=f"chart_{title}")
         else:
             st.bar_chart(data.set_index(label)[value])
 
@@ -296,7 +344,7 @@ def publication_table(df):
         st.info("No publications match these filters.")
         return
     st.dataframe(
-        table, hide_index=True, use_container_width=True, height=460,
+        table, hide_index=True, width="stretch", height=460,
         column_config={
             "Title": st.column_config.TextColumn("Title", width="large"),
             "DOI Link": st.column_config.LinkColumn("DOI Link", display_text=r"https://doi\.org/(.*)"),
@@ -811,6 +859,7 @@ def show_footer():
 # ============================================================
 
 show_header()
+show_database_diagnostics()
 
 
 with st.sidebar:
@@ -847,7 +896,7 @@ with st.sidebar:
             clicked = st.button(
                 f"{icon}  {name}", key=f"nav_{name}",
                 type="primary" if active else "secondary",
-                use_container_width=True
+                width="stretch"
             )
         if clicked and not active:
             st.session_state["page"] = name
